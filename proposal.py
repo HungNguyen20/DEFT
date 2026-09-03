@@ -3,6 +3,8 @@ from oraclecit import CitOracle
 from castle.algorithms import PC
 os.environ['CASTLE_BACKEND'] = "pytorch"
 
+from itertools import combinations
+
 
 def find_groundtruth_connectivity(all_vars: list, groundtruth):
     # Initialize: each variable connected to itself
@@ -10,14 +12,13 @@ def find_groundtruth_connectivity(all_vars: list, groundtruth):
     oracle = CitOracle(groundtruth)
     num_CIT = 0
     
-    for X in connectivity.keys():
-        # Now exclude only already-connected vars (including X itself, now)
-        other_vars = list(set(all_vars) - set(connectivity[X]))
-        for Y in other_vars:
-            if oracle.query(X, Y, Z=[]) == False:
-                num_CIT += 1
-                connectivity[X] = list(set(connectivity[X]) | set([Y]))
-                connectivity[Y] = list(set(connectivity[Y]) | set([X]))
+    for X, Y in combinations(all_vars, 2):
+        num_CIT += 1
+        dependent = not oracle.query(X, Y, Z=[])
+        if dependent:
+            connectivity[X] = list(set(connectivity[X]) | set([Y]))
+            connectivity[Y] = list(set(connectivity[Y]) | set([X]))
+    
     return connectivity , num_CIT
 
 
@@ -73,7 +74,7 @@ def find_group_causal_graph(oracle, ancestor, groups):
             # Step 2: For each c in child(p) ∩ ancestor(u)
             for c in set(child[anc]) & set(ancestor[group]):
                 C.add(c)
-                C.update(parent[c])  # parent(c) to C
+                C.update(parent[c])
             C.discard(anc)
             C.discard(group)
             # Step 3: Gather all nodes in groups of C
@@ -84,13 +85,15 @@ def find_group_causal_graph(oracle, ancestor, groups):
             markov_blanket[f"{anc} {group}"] = C 
             for node1 in groups[group]:
                 for node2 in groups[anc]:
+                    num_CIT+=1
                     if oracle.query(node1, node2, Z=list(blocked_nodes)) == False:
-                        num_CIT+=1
-                        edge = 1 
-            if edge == 1:
-                graph.append([anc, group])
-                parent[group].append(anc)
-                child[anc].append(group)
+                        edge = 1
+                
+                if edge == 1:
+                    graph.append([anc, group])
+                    parent[group].append(anc)
+                    child[anc].append(group)
+                    break
                 
     return graph, parent, child, num_CIT
 

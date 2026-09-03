@@ -1,65 +1,169 @@
-import numpy as np
-from castle.metrics import MetricsDAG
-from model import SAHCD
+"""CLI runner for oracle-decomposition HCD with seeded random merge."""
+
+from __future__ import annotations
+
+import csv
+import json
 import time
+from pathlib import Path
+from typing import Sequence
+
+import pandas as pd
+
 from args import get_args
-import pandas as pd
-import sys 
-import pandas as pd
-sys.path.append('../../VerticalCausalDiscovery')
+from merge import GraphMergeError
+from model import PaperHCD
 from utils.utils import count_accuracy
-from baseline import read_opts
-import os
 
-"""
-args:
---method:Algorithm for sub-graph.You can choose:ICALiNGAM(default),DirectLiNGAM,PC,Notears(GOLEM),GraNDAG
---pre_gate:Threshold for conditional independence(fisherz test) tests(default=0.8).Higher thresholds represent higher confidence requirements
---thresh:Threshold for sub-graph(default=0.3).
---golem_epoch:Iteration rounds of the GOLEM(default=5000).
---lr:Learning rate for GOLEM(default=0.05).
---pc_alpha:Parameter of PC(default =0.05).
---data_path:Parameter of data path(default=data/100/0).
-The parameter of our algorithm is pre_gate.You can get detailed descriptions of other parameters from gcastle.
-"""
-if __name__ =='__main__':
-    args=get_args()
-    print(args.data_path)
-    print(args)
-    # data = np.load(args.data_path+'/data.npy')
-    # Tdata = np.load(args.data_path+'/truth.npy')
-    # Tdata= np.int64(Tdata != 0)
-    
-    data = pd.read_csv(args.data_path).to_numpy()
-    Tdata = pd.read_csv(args.groundtruth_path).to_numpy()
-    
-    print(type(data) , type(Tdata))
-    
-    start=time.time()
-    model=SAHCD(data,Tdata,args)
-    print(f"start running {args.data_path}")
-    model.run()
-    print(f"finished running {args.data_path}")
-    end=time.time()
-    final_graph = model.global_graph
-    print(type(final_graph) , type(Tdata))
-    
-    precision, recall, f1, S, shd = count_accuracy(B_true=Tdata, B_est=final_graph)
 
-   
-    if not os.path.exists(args.output):
-        f = open(args.output, "w")
-        f.write("{},{},{},{},{},{},{},{},{}\n".format('data_path', 'routine', "P", "R", "F1", "S", "shd", "time", "CIT"))
-        f.close()
-        
-    f = open(args.output, "a")
-    f.write("{},{},{},{},{},{},{},{},{}\n".format(
-            args.data_path, args.method,
-            precision, recall, f1, S, shd, end - start, model.CIT)
+RESULT_COLUMNS = (
+    "data_path",
+    "routine",
+    "P",
+    "R",
+    "F1",
+    "S",
+    "shd",
+    "time",
+    "CIT",
+    "K",
+    "d",
+    "V_mean",
+    "V_var",
+)
+
+
+def experiment_routine(args) -> str:
+    """Identify the stochastic merge configuration without changing schema."""
+    seed = getattr(args, "merge_seed", 0)
+    return f"{args.method}_random_seed_{seed}"
+
+
+def ensure_output_schema(output_path: str | Path) -> Path:
+    """Create the fixed-mode CSV or reject an incompatible existing header."""
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.stat().st_size:
+        with path.open("r", newline="", encoding="utf-8") as stream:
+            existing_header = tuple(next(csv.reader(stream), ()))
+        if existing_header != RESULT_COLUMNS:
+            raise ValueError(
+                f"output header mismatch in {path}: expected "
+                f"{RESULT_COLUMNS}, got {existing_header}"
+            )
+    else:
+        with path.open("w", newline="", encoding="utf-8") as stream:
+            csv.writer(stream).writerow(RESULT_COLUMNS)
+    return path
+
+
+def append_result_row(
+    output_path: str | Path,
+    row: Sequence[object],
+) -> None:
+    if len(row) != len(RESULT_COLUMNS):
+        raise ValueError(
+            f"result row must have {len(RESULT_COLUMNS)} fields, got {len(row)}"
         )
-    f.close()
-    print("Writting results done!")
-    
-    # with open('result_base.txt', 'a', encoding='utf-8') as f:
-    #     f.write(str(args) + '\t'+str(end-start)+'\t')
-    #     f.write(str(MetricsDAG(model.global_graph, Tdata).metrics) + '\n')
+    path = ensure_output_schema(output_path)
+    with path.open("a", newline="", encoding="utf-8") as stream:
+        csv.writer(stream).writerow(row)
+
+
+def append_cluster_artifact(
+    output_path: str | Path,
+    data_path: str,
+    routine: str,
+    artifact: dict[str, object],
+) -> Path:
+    """Append structured decomposition details next to the result CSV."""
+    output = Path(output_path)
+    artifact_path = output.with_suffix(".clusters.jsonl")
+    record = {
+        "data_path": data_path,
+        "routine": routine,
+        **artifact,
+    }
+    with artifact_path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record, sort_keys=True) + "\n")
+    return artifact_path
+
+
+def run_experiment(args, model_class=PaperHCD):
+    """Run one CSV experiment, persist metrics and return model plus row."""
+    output_path = ensure_output_schema(args.output)
+    routine = experiment_routine(args)
+    data = pd.read_csv(args.data_path).to_numpy()
+    truth = pd.read_csv(args.groundtruth_path).to_numpy()
+
+    start = time.time()
+    model = model_class(data, truth, args)
+    try:
+        model.run()
+    except GraphMergeError as exc:
+        failure_artifact = {
+            **model.cluster_artifact,
+            "status": "strict_merge_error",
+            "error": str(exc),
+            "reciprocal_edges": [
+                list(edge) for edge in exc.reciprocal_edges
+            ],
+        }
+        append_cluster_artifact(
+            output_path,
+            args.data_path,
+            routine,
+            failure_artifact,
+        )
+        raise
+    elapsed = time.time() - start
+
+    precision, recall, f1, score, shd = count_accuracy(
+        B_true=truth,
+        B_est=model.global_graph,
+    )
+    row = (
+        args.data_path,
+        routine,
+        precision,
+        recall,
+        f1,
+        score,
+        shd,
+        elapsed,
+        model.CIT,
+        model.K,
+        model.d,
+        model.V_mean,
+        model.V_var,
+    )
+    append_result_row(output_path, row)
+    artifact_path = append_cluster_artifact(
+        output_path,
+        args.data_path,
+        routine,
+        {"status": "success", **model.cluster_artifact},
+    )
+    return model, row, artifact_path
+
+
+def main() -> None:
+    args = get_args()
+    print(f"Starting oracle-decomposition HCD: {args.data_path}")
+    model, row, artifact_path = run_experiment(args)
+    print(
+        "Finished oracle-decomposition HCD: "
+        f"CIT={model.CIT}, K={model.K}, d={model.d}, "
+        f"V_mean={model.V_mean}, V_var={model.V_var}, "
+        f"merge_seed={model.merge_diagnostics.seed}, "
+        f"reciprocal_pairs="
+        f"{len(model.merge_diagnostics.reciprocal_pairs)}, "
+        f"cycle_rejected="
+        f"{len(model.merge_diagnostics.cycle_rejected_edges)}"
+    )
+    print(f"Result row written to {args.output}")
+    print(f"Cluster artifact written to {artifact_path}")
+
+
+if __name__ == "__main__":
+    main()

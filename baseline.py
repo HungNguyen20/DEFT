@@ -10,6 +10,7 @@ from SCORE.src.modules.algorithms.cd import SCORE
 from CausalDisco.baselines import var_sort_regress
 from castle.algorithms import ICALiNGAM, GOLEM, GraNDAG
 
+
 os.environ['CASTLE_BACKEND'] = "pytorch"
 
 def read_opts():
@@ -18,13 +19,16 @@ def read_opts():
     parser.add_argument("--groundtruth_path", type=str, default="graph.csv") # Must have headers, same as the one above
     parser.add_argument("--output", type=str, default="res.csv")
     parser.add_argument("--datatype", type=str, default="continuous", choices=["continuous", "discrete"])
-    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--repeat", type=int, default=1, help="Number of times to repeat the experiment for each routine.")
+    parser.add_argument("--use_oracle", type=int, default=1, choices=[0, 1], help="Whether to use oracle CIT results to find the connectivity of the groundtruth graph.")
+    parser.add_argument("--cit_test", type=str, default="fisherz", choices=["fisherz", "mv_fisherz", "mc_fisherz", "kci", "rcit", "fastkci", "chisq", "gsq"])
+    parser.add_argument("--alpha", type=float, default=0.05, help="The significance level for CIT when finding the connectivity of the groundtruth graph.")
     parser.add_argument("--routine", type=str, choices=["PC", 
                                                         "GOLEM",
                                                         "SCORE",
                                                         "Varsort",
                                                         "ICALiNGAM",
-                                                        "GraNDAG"], default="PC")
+                                                        "GraNDAG"], default="PC", help="The routine to run.")
     
     options = vars(parser.parse_args())
     return options
@@ -111,7 +115,7 @@ if __name__ == "__main__":
             
             
         if options['routine'] == 'GOLEM':
-            model = GOLEM(num_iter=10000, graph_thres=0.3, device_type='gpu', learning_rate=0.005)
+            model = GOLEM(num_iter=500, graph_thres=0.3, device_type='cpu', learning_rate=0.005)
             model.learn(data_df.to_numpy())
             adj_mtx = model.causal_matrix
             
