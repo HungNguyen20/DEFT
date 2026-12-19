@@ -12,7 +12,7 @@ Following these steps:
 3. Activate the environment, and install the following package:
    ```bash
    pip install GPy
-   pip install igragh
+   pip install igraph
    pip install cdt bnlearn
    pip install causal-learn gcastle CausalDisco
    ```

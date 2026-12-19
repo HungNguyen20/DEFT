@@ -1,5 +1,5 @@
 from baseline import *
-from oraclecit import CitOracle
+from utils.oraclecit import CitOracle
 from castle.algorithms import PC
 os.environ['CASTLE_BACKEND'] = "pytorch"
 
