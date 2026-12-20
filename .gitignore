@@ -176,3 +176,14 @@ trash/
 __pycache__/
 res/processed/
 res/figs/
+legacy/
+docs/
+scripts/
+runs/
+*.pdf
+.idea
+.vscode
+HCD/nonlinear_data/
+HCD/real_data
+HCD/setsinf.csv
+HCD/test.py

@@ -1,137 +1,218 @@
-"""Paper decomposition with an empirical merge, subclassing legacy SAHCD."""
-
-from __future__ import annotations
-
+import time
+from scipy.stats import norm
+from castle.metrics import MetricsDAG
+from castle.algorithms import DirectLiNGAM
+from castle.algorithms import Notears
+from castle.algorithms import GOLEM
 import numpy as np
+from castle.algorithms import PC
+from itertools import chain, combinations
+from castle.algorithms import ICALiNGAM
+"""
+This class is used to judge casaul independence.
+"""
+class CondIndepParCorr():
+    def __init__(self, data, n):
+        super().__init__()
+        self.correlation_matrix = np.corrcoef(data)
+        self.num_records = n
 
-from decomposition import CachedCI, causal_cluster_cut
-from merge import is_dag, union_local_graphs_random
-from SAHCD import SAHCD
-from oraclecit import CitOracle
+    def calc_statistic(self, x, y, zz):
+        corr_coef = self.correlation_matrix
+        if len(zz) == 0:
+            par_corr = corr_coef[x, y]
+        elif len(zz) == 1:
+            z = zz[0]
+            par_corr = (
+                (corr_coef[x, y] - corr_coef[x, z]*corr_coef[y, z]) /
+                np.sqrt((1-np.power(corr_coef[x, z], 2))
+                        * (1-np.power(corr_coef[y, z], 2)))
+            )
+        else:  # zz contains 2 or more variables
+            all_var_idx = (x, y) + zz
+            corr_coef_subset = corr_coef[np.ix_(all_var_idx, all_var_idx)]
+            # consider using pinv instead of inv
+            inv_corr_coef = -np.linalg.pinv(corr_coef_subset)
+            par_corr = inv_corr_coef[0, 1] / \
+                np.sqrt(abs(inv_corr_coef[0, 0]*inv_corr_coef[1, 1]))
+        z = np.log1p(2*par_corr / (1-par_corr+1e-5))
+        val_for_cdf = abs(
+            np.sqrt(self.num_records - len(zz) - 3) *
+            0.5 * z
+        )
+        statistic = 2*(1-norm.cdf(val_for_cdf))
+        return statistic
 
 
-class PaperHCD(SAHCD):
-    """HCD implementing Algorithm 1 and an empirical Algorithm-2 extension.
-
-    Correctness has the same assumptions as the paper: the ground truth is a
-    faithful DAG without latent variables, the high-level oracle is reliable,
-    and the selected low-level learner is reliable. When local edge unions
-    conflict, a seeded random policy returns a DAG; that policy is outside the
-    paper's correctness theorem.
+class SAHCD:
     """
+    self.data:Observation data
+    self.Ture_data:ground_truth
+    self.n:The number of samples
+    self.dim:The number of Vertices
+    self.cipc:FisherZ
+    self.pre_set_gate:The threshold of fisherz
+    self.global_graph:The global graph.
+    self.colider_set:A set of colliders shared by subgraphs
+    self.avg_time:Average time costed by each sub-graph
+    self.max_time:Max time costed by each sub-graph
+    self.args:Hyperparameters
+    """
+    def __init__(self,data,True_data,args):
+        self.data=np.array(data)
+        self.True_data=np.array(True_data)
+        self.n=self.data.shape[0]
+        self.dim=self.data.shape[1]
+        self.cipc = CondIndepParCorr(self.data.T, self.n)
+        self.IPset=[]
+        self.pre_set_gate=args.pre_gate
+        self.Sepset=[]
+        self.global_graph=np.ones((self.dim,self.dim,),dtype=int)
+        self.sepsets=[]
+        self.colider_set={}
+        self.avg_time=0
+        self.max_time=0
+        self.args=args
+        for i in range (self.dim):
+            self.global_graph[i][i]=0
 
-    def __init__(self, data, True_data, args):
-        data_array = np.asarray(data)
-        truth_array = np.asarray(True_data)
-        self._validate_inputs(data_array, truth_array)
-        super().__init__(data_array, truth_array, args)
-        self.causal_cut_set: set[int] = set()
-        self.base_components: list[set[int]] = []
-        self.local_results: list[tuple[tuple[int, ...], np.ndarray]] = []
-        self.cluster_artifact: dict[str, object] = {}
-        self.merge_seed = getattr(args, "merge_seed", 0)
-        self.merge_diagnostics = None
 
-    @staticmethod
-    def _validate_inputs(data: np.ndarray, truth: np.ndarray) -> None:
-        if data.ndim != 2 or data.shape[1] < 1:
-            raise ValueError("observed data must have shape (n, d) with d>=1")
-        if truth.ndim != 2 or truth.shape[0] != truth.shape[1]:
-            raise ValueError("ground-truth adjacency must be square")
-        if truth.shape[0] != data.shape[1]:
-            raise ValueError(
-                "ground-truth dimension must match observed data columns"
-            )
-        if not np.issubdtype(truth.dtype, np.number):
-            raise ValueError("ground-truth adjacency must be numeric")
-        if not np.all(np.isfinite(truth)):
-            raise ValueError("ground-truth adjacency contains non-finite values")
-        if np.any(np.diag(truth) != 0):
-            raise ValueError("ground-truth DAG must have a zero diagonal")
-        if not is_dag(truth):
-            raise ValueError("ground-truth adjacency must be acyclic")
-
-    def _reset_run_state(self) -> None:
-        self.cit = CitOracle(self.True_data)
-        self.global_graph = np.zeros((self.dim, self.dim), dtype=np.int64)
-        self.IPset = []
-        self.Sepset = []
-        self.sepsets = []
-        self.causal_cut_set = set()
-        self.colider_set = set()
-        self.base_components = []
-        self.local_results = []
-        self.cluster_artifact = {}
-        self.merge_diagnostics = None
-        self.avg_time = 0.0
-        self.max_time = 0.0
-        self.CIT = 0
-        self.K = 0
-        self.d = self.dim
-        self.V_mean = 0.0
-        self.V_var = 0.0
-
+    """
+    run
+    Get the sub-graphs and Use sub-graph algorithms to learn the causal graph.
+    """
     def run(self):
-        """Run Algorithm 1, inherited local learners, then random DAG merge."""
-        self._reset_run_state()
-        oracle_start = self.cit.num_query
-        cached_ci = CachedCI(self.cit.query)
-        cut_result = causal_cluster_cut(range(self.dim), cached_ci)
+        skeleton_truth = np.int64(self.True_data != 0)
+        seperatesets=self.seperate_data()
+        print(seperatesets)
+        print(len(seperatesets))
+        res = seperatesets[0]
+        for i in seperatesets:
+            if i == seperatesets[0]:
+                continue
+            res = res.intersection(i)
+            with open('setsinf.csv', 'a') as f:
+                f.write(str(res) + '\t')
+        with open('setsinf.csv', 'a') as f:
+            f.write('\n' + str(res) + '\n')
+        self.sepsets = seperatesets
+        self.colider_set = res
+        for set in seperatesets:
+            data=self.data[:,list(set)]
+            self.get_Sep_IP(data,list(set))
+        self.global_graph=np.int64(self.global_graph>0)
+        final=MetricsDAG(self.global_graph,skeleton_truth)
+        print(final.metrics)
+        self.avg_time=self.avg_time/len(seperatesets)
+    """
+    seperate_data
+    All nodes will be pruned using Fisherz's unconditional independence test. For each unshielded path, make them immorality.
+    Args:
+    No args.
+    Returns:
+    A family of sets.Each set in the set family is the node set of a sub-graph.
+    """
+    def seperate_data(self):
+        for i in range (self.dim):
+            for j in range (i+1,self.dim):
+                i_j_conditions=tuple([])
+                tmp = self.cipc.calc_statistic(i, j, i_j_conditions)
+                # print(tmp)
+                if tmp > self.pre_set_gate:
+                    # print(tmp)
+                    self.global_graph[i, j] = 0
+                    self.global_graph[j, i] = 0
+        for i in range (self.dim):
+            for j in range (self.dim):
+                for k in range (self.dim):
+                    if self.global_graph[j,i]+self.global_graph[i,j]>0 and self.global_graph[k,i]+self.global_graph[i,k]>0 and self.global_graph[j,k]+self.global_graph[k,j]==0 and i!=j and j!=k and i!=k:
+                        self.global_graph[i,j]=0
+                        self.global_graph[i,k]=0
+        seperate_sets=self.get_seperate_sets(self.global_graph)
+        return seperate_sets
 
-        self.causal_cut_set = set(cut_result.cut_set)
-        # Compatibility alias only. Unlike legacy SAHCD, this is the explicit
-        # Algorithm-1 causal cut set, not an intersection heuristic.
-        self.colider_set = set(cut_result.cut_set)
-        self.base_components = [
-            set(component) for component in cut_result.base_components
-        ]
-        self.sepsets = [set(cluster) for cluster in cut_result.clusters]
+    """
+    get_seperate_sets
+    Args:
+    A graph that performs unconditional independent pruning
+    Returns:
+    A family of sets containing subgraph cases. Each set in this set family is a set of all nodes of a subgraph
+    """
+    def get_seperate_sets(self,graph):
+        seperate_sets = []
+        hashset = np.zeros((self.dim))
+        for i in range(self.dim):
+            if hashset[i] == 0:
+                hashset[i] = 1
+                temp_set = set()
+                _temp_set = set()
+                _temp_set.add(i)
+                while temp_set != _temp_set:
+                    temp_set = _temp_set.copy()
+                    for j in temp_set:
+                        hashset[j] = 1
+                        for k in range(self.dim):
+                            if graph[j][k] == 1 and k not in temp_set:
+                                _temp_set.add(k)
+                seperate_sets.append(temp_set)
 
-        cluster_sizes = np.asarray(
-            [len(cluster) for cluster in self.sepsets],
-            dtype=float,
-        )
-        self.K = len(self.sepsets)
-        self.d = self.dim
-        self.V_mean = float(np.mean(cluster_sizes))
-        self.V_var = float(np.var(cluster_sizes))
+        final_sets = []
 
-        oracle_delta = self.cit.num_query - oracle_start
-        if oracle_delta != cached_ci.num_cache_misses:
-            raise RuntimeError(
-                "oracle query delta and CachedCI cache misses disagree"
-            )
-        self.CIT = int(oracle_delta)
-        self.cluster_artifact = {
-            "CIT": self.CIT,
-            "K": self.K,
-            "d": self.d,
-            "V_mean": self.V_mean,
-            "V_var": self.V_var,
-            "causal_cut_set": sorted(self.causal_cut_set),
-            "base_components": [
-                sorted(component) for component in self.base_components
-            ],
-            "clusters": [sorted(cluster) for cluster in self.sepsets],
-            "cit_requests": cached_ci.num_requests,
-            "cit_cache_hits": cached_ci.num_cache_hits,
-            "cit_cache_misses": cached_ci.num_cache_misses,
-        }
+        for i in seperate_sets:
+            flag = 0
+            for j in seperate_sets:
+                if i==j :
+                    continue
+                if i.issubset(j):
+                    flag=1
+                    break
+            if flag==0:
+                final_sets.append(i)
 
-        for cluster in self.sepsets:
-            node_ids = tuple(sorted(cluster))
-            if len(node_ids) == 1:
-                local_adjacency = np.zeros((1, 1), dtype=np.int64)
-            else:
-                local_data = self.data[:, node_ids]
-                local_adjacency, _ = self._learn_subgraph(local_data)
-            self.local_results.append((node_ids, local_adjacency))
 
-        self.global_graph, self.merge_diagnostics = union_local_graphs_random(
-            self.dim,
-            self.local_results,
-            seed=self.merge_seed,
-        )
-        self.cluster_artifact["merge"] = self.merge_diagnostics.artifact()
-        self.avg_time = self.avg_time / self.K
-        return self.global_graph
+        return final_sets
+    """
+    Using subgraph algorithm and margin the algorithm by our rules.
+    Args:
+    data:The observation data of sub-graph.
+    node:The list to matching node index between sub-graph and global graph.
+    Returns:
+    No returns but self.global_graph will be a causal graph with weight.
+    """
+    def get_Sep_IP(self,data,node):
+        node=np.array(node)
+        nums=data.shape[1]
+        n = 1 << nums
+        method=self.args.method
+        # Choose sub-graph algorithm
+        if method=='ICALiNGAM':
+            sub_model = ICALiNGAM(thresh=self.args.thresh)
+        if method=='DirectLiNGAM':
+            sub_model = DirectLiNGAM(thresh=self.args.thresh)
+        if method=='PC':
+            sub_model = PC(alpha=self.args.pc_alpha)
+        if method=='Notears':
+            sub_model = Notears(w_threshold=self.args.thresh)
+        if method=='GraNDAG':
+            from castle.algorithms import GraNDAG
+            sub_model = GraNDAG(input_dim=data.shape[1],device_type='gpu')
+        if method=='GOLEM':
+            sub_model=GOLEM(GOLEM(num_iter=self.args.golem_epoch,graph_thres=self.args.thresh,device_type='gpu',learning_rate=self.args.lr))
+        start=time.time()
+        sub_model.learn(data)
+        cost_time=time.time()-start
+        self.avg_time+=cost_time
+        self.max_time=max(self.max_time,cost_time)
+        for i in range(nums):
+            for j in range(nums):
+                if i not in self.colider_set or j not in self.colider_set:
+                    if sub_model.causal_matrix[i][j] == 0:
+                        self.global_graph[node[i]][node[j]] -= 10
+                    else:
+                        self.global_graph[node[i]][node[j]] += 10
+                else:
+                    if sub_model.causal_matrix[i][j] == 0:
+                        self.global_graph[node[i]][node[j]]-=1
+                    else:
+                        self.global_graph[node[i]][node[j]]+=10000
+        return
