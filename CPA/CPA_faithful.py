@@ -11,12 +11,15 @@ independence test is a Fisher-z test. The ground truth is read after learning, f
 
 This file replaces the older modules of this folder (run.py, pipeline.py, decomposition.py, pc_subroutine.py, merge.py and
 oracle_ci.py; archived in legacy/CPA/). The functions for the partition, PC and the merge are copied from them unchanged. With the
-default options it applies the same rules as run.py under scripts/framework_fisherz.py; the tests are computed faster.
+default options it applies the same rules as run.py under legacy/scripts/framework_fisherz.py; the tests are computed faster.
 CAPA/CAPA_faithful.py imports FisherZ and run_bounded_pc from here, SADA/SADA_faithful.py imports FisherZ.
 
 --merge: the paper does not say what happens to an edge that one subproblem has and another one separates.
     union       (default, as in run.py) the edge is kept
     separated   the edge is dropped, as Lemma 6 and condition 3 of Definition 1 suggest
+--solver varsort or icalingam replaces PC by that solver of empirical_DEFT.py; --k_pc and --alpha_pc then have no effect. Both return
+directed edges only. Varsort directs every edge from the smaller to the larger variance, so two subproblems never disagree on a
+direction. ICALiNGAM's subproblems can disagree; the merge settles that as for PC.
 The paper uses k_par = 2 in its experiments; the default here is 1, as in the DEFT paper.
 
 Run from the CPA folder:
@@ -44,6 +47,7 @@ from scipy.linalg import eigh
 from scipy.sparse import csr_matrix
 from scipy.sparse.linalg import eigsh
 
+from utils.framework_solvers import SOLVER_NAMES, subset_solver
 from utils.utils import count_accuracy
 
 NodeTuple = tuple[int, ...]
@@ -75,7 +79,8 @@ class FisherZ:
             raise ValueError(f"too few samples ({self.n}) for a test with {k} conditioning variables")
         return tanh(self.critical / sqrt(self.n - k - 3)) ** 2
 
-    def p_value(self, a, b, Z=()):
+    def statistic(self, a, b, Z=()):
+        """sqrt(n - |Z| - 3) * |atanh(r)|: the larger, the stronger the dependence."""
         if len(Z) == 0:
             r = self.s[a][b]
         elif len(Z) == 1:
@@ -86,7 +91,23 @@ class FisherZ:
             P = np.linalg.inv(self.S[np.ix_(nodes, nodes)])
             r = -P[0, 1] / sqrt(P[0, 0] * P[1, 1])
         r = min(abs(r), 1 - 1e-15)
-        return erfc(sqrt(self.n - len(Z) - 3) * atanh(r) / sqrt(2))
+        return sqrt(self.n - len(Z) - 3) * atanh(r)
+
+    def p_value(self, a, b, Z=()):
+        return erfc(self.statistic(a, b, Z) / sqrt(2))
+
+    def edge_strengths(self, nodes, graph):
+        """
+        For a graph on nodes with [i, j] != 0 for i -> j: {(i, j): statistic of i and j given the other parents of j}, with positions in
+        nodes. This is the test of i's coefficient in the regression of j on its parents. CAPA and SADA rank edges with it if the
+        solver is not PC.
+        """
+        strengths = {}
+        for j in range(len(nodes)):
+            parents = np.flatnonzero(graph[:, j]).tolist()
+            for i in parents:
+                strengths[i, j] = self.statistic(nodes[i], nodes[j], [nodes[k] for k in parents if k != i])
+        return strengths
 
     def separable(self, a, b, others, k):
         """
@@ -734,10 +755,13 @@ def drop_separated(subproblems, graphs):
     return cleaned
 
 
-# ---------------------------------------------------------------- CPA with PC
+# ---------------------------------------------------------------- CPA with PC or another solver
 
-def cpa(X, k_par=1, k_pc=3, alpha_cit=1e-4, alpha_pc=0.3, merge="union", seed=0):
-    """Returns the graph ([i, j] = 1 means i -> j, [i, j] = -1 means undirected, stored once) and a dict of statistics."""
+def cpa(X, k_par=1, k_pc=3, alpha_cit=1e-4, alpha_pc=0.3, merge="union", seed=0, learn=None):
+    """
+    Returns the graph ([i, j] = 1 means i -> j, [i, j] = -1 means undirected, stored once) and a dict of statistics.
+    learn: None for PC, otherwise a function from the data of a subproblem to a matrix with [i, j] != 0 for i -> j.
+    """
     tests = FisherZ(X, alpha_cit)
     structure, partition_tests = superstructure(tests, k_par)
     subproblems = tuple(nodes for part in partition_superstructure(structure) for nodes in part.executable_subproblems)
@@ -746,6 +770,9 @@ def cpa(X, k_par=1, k_pc=3, alpha_cit=1e-4, alpha_pc=0.3, merge="union", seed=0)
 
     graphs, pc_tests = [], 0
     for nodes in subproblems:
+        if learn is not None:
+            graphs.append((np.asarray(learn(X[:, list(nodes)])) != 0).astype(np.int64))
+            continue
         result = run_bounded_pc(X[:, nodes], k_pc=k_pc, alpha=alpha_pc, ci_test=lambda _, x, y, Z, nodes=nodes: (
             tests.p_value(nodes[x], nodes[y], [nodes[z] for z in Z]),))
         graphs.append(result.graph)
@@ -771,13 +798,16 @@ if __name__ == "__main__":
     parser.add_argument("--alpha_pc", type=float, default=0.3, help="Threshold of PC's tests.")
     parser.add_argument("--merge", type=str, default="union", choices=["union", "separated"], help="See the top of this file.")
     parser.add_argument("--seed", type=int, default=0, help="For opposite directions in the merge.")
+    parser.add_argument("--solver", type=str, default="pc", choices=list(SOLVER_NAMES), help="Algorithm for the subproblems.")
     options = parser.parse_args()
     if min(options.k_par, options.k_pc) < 0 or not (0 < options.alpha_cit < 1 and 0 < options.alpha_pc < 1):
         raise ValueError("k_par and k_pc must be at least 0 and the thresholds between 0 and 1")
     X = pd.read_csv(options.data_path).to_numpy(dtype=float)
+    learn = subset_solver(X, options.solver)    # loaded before the clock starts
 
     start = time.perf_counter()
-    estimate, made = cpa(X, options.k_par, options.k_pc, options.alpha_cit, options.alpha_pc, options.merge, options.seed)
+    estimate, made = cpa(X, options.k_par, options.k_pc, options.alpha_cit, options.alpha_pc, options.merge, options.seed,
+                         learn)
     elapsed = time.perf_counter() - start
 
     truth = (pd.read_csv(options.groundtruth_path).to_numpy() != 0).astype(int)
@@ -786,7 +816,7 @@ if __name__ == "__main__":
         with open(options.output, "w") as f:
             f.write("data_path,routine,P,R,F1,S,shd,time,CIT\n")
     with open(options.output, "a") as f:
-        f.write(",".join(map(str, [options.data_path, "PC", *scores, elapsed, made["partition_tests"]])) + "\n")
+        f.write(",".join(map(str, [options.data_path, SOLVER_NAMES[options.solver], *scores, elapsed, made["partition_tests"]])) + "\n")
     print(f"edges: {(estimate == 1).sum()} directed, {(estimate == -1).sum()} undirected; {made['conflicts']} opposite directions; "
           f"tests: {made['partition_tests']} for the superstructure, {made['pc_tests']} in PC")
     print("precision {:.3f} recall {:.3f} F1 {:.3f} spurious {:.3f} SHD {}".format(*scores), f"time {elapsed:.1f}s")

@@ -28,6 +28,11 @@ Where the paper leaves something open:
 NOT included: the ReCIT step that orients more edges. It needs non-Gaussian noise (Theorem 2); on Gaussian data its test accepts
 every direction. On non-Gaussian data this file therefore orients fewer edges than the paper's method.
 
+--solver varsort or icalingam replaces PC by that solver of empirical_DEFT.py; --alpha_pc and --max_separator then have no effect. Both
+return directed edges only and no V-structures, so the paper's sv does not apply. The sv of an edge a -> b is then the test
+statistic of a and b given the other parents that the solver found for b. It matters only if two subsets disagree on a direction,
+which cannot happen with Varsort.
+
 Run from the CAPA folder:
     python CAPA_faithful.py --data_path ../data/ER-gauss-1000-50-100/0/data.csv \
         --groundtruth_path ../data/ER-gauss-1000-50-100/0/groundtruth.csv --output ../runs/capa_faithful.csv
@@ -46,6 +51,7 @@ import numpy as np
 import pandas as pd
 
 from CPA_faithful import FisherZ, run_bounded_pc
+from utils.framework_solvers import SOLVER_NAMES, subset_solver
 from utils.utils import count_accuracy
 
 UNDIRECTED, PROPAGATED = -1.0, 0.0              # in place of an sv; V-structures have values between 0 and 1
@@ -73,10 +79,11 @@ def heuristic_search(M):
 
 
 class CAPA:
-    def __init__(self, X, sigma=1, alpha_cit=1e-4, alpha_pc=0.3, max_separator=3, min_fraction=0.1):
+    def __init__(self, X, sigma=1, alpha_cit=1e-4, alpha_pc=0.3, max_separator=3, min_fraction=0.1, learn=None):
         self.X = np.asarray(X, dtype=float)
         self.tests = FisherZ(self.X, alpha_cit)
         self.sigma, self.alpha_pc, self.max_separator = sigma, alpha_pc, max_separator
+        self.learn_subset = learn               # None for PC, otherwise data -> matrix with [i, j] != 0 for i -> j
         self.smallest = min_fraction * self.X.shape[1]
         self.partition_tests, self.pc_tests, self.subsets, self.known = 0, 0, [], {}
 
@@ -99,7 +106,12 @@ class CAPA:
         return V1, V2
 
     def base_algorithm(self, V):
-        """PC on V. Returns {(i, j): (direction, sv)} with i < j; direction 1 is i -> j, -1 is j -> i, 0 is undirected."""
+        """PC or learn on V. Returns {(i, j): (direction, sv)} with i < j; direction 1 is i -> j, -1 is j -> i, 0 is undirected."""
+        if self.learn_subset is not None:
+            self.subsets.append(len(V))
+            strengths = self.tests.edge_strengths(V, self.learn_subset(self.X[:, list(V)]))
+            return {(V[min(i, j)], V[max(i, j)]): (1 if i < j else -1, sv) for (i, j), sv in strengths.items()}
+
         def test(_, x, y, Z):
             return (self.tests.p_value(V[x], V[y], [V[z] for z in Z]),)
 
@@ -170,14 +182,17 @@ if __name__ == "__main__":
     parser.add_argument("--alpha_pc", type=float, default=0.3, help="Threshold of PC's tests.")
     parser.add_argument("--max_separator", type=int, default=3, help="Largest separating set in PC.")
     parser.add_argument("--min_fraction", type=float, default=0.1, help="Subsets smaller than this share of all variables are not split.")
+    parser.add_argument("--solver", type=str, default="pc", choices=list(SOLVER_NAMES), help="Algorithm for the subproblems.")
     options = parser.parse_args()
     if options.sigma < 0 or options.max_separator < 0 or not (0 < options.alpha_cit < 1 and 0 < options.alpha_pc < 1):
         raise ValueError("sigma and max_separator must be at least 0 and the thresholds between 0 and 1")
     sys.setrecursionlimit(10000)                # a split can remove a single variable
     X = pd.read_csv(options.data_path).to_numpy(dtype=float)
+    learn = subset_solver(X, options.solver)    # loaded before the clock starts
 
     start = time.perf_counter()
-    model = CAPA(X, options.sigma, options.alpha_cit, options.alpha_pc, options.max_separator, options.min_fraction)
+    model = CAPA(X, options.sigma, options.alpha_cit, options.alpha_pc, options.max_separator, options.min_fraction,
+                 learn)
     estimate = model.graph()
     elapsed = time.perf_counter() - start
 
@@ -187,7 +202,7 @@ if __name__ == "__main__":
         with open(options.output, "w") as f:
             f.write("data_path,routine,P,R,F1,S,shd,time,CIT\n")
     with open(options.output, "a") as f:
-        f.write(",".join(map(str, [options.data_path, "PC", *scores, elapsed, model.partition_tests])) + "\n")
+        f.write(",".join(map(str, [options.data_path, SOLVER_NAMES[options.solver], *scores, elapsed, model.partition_tests])) + "\n")
     print(f"{len(model.subsets)} subsets, sizes {sorted(model.subsets, reverse=True)}")
     print(f"edges: {(estimate == 1).sum()} directed, {(estimate == -1).sum()} undirected; "
           f"tests: {model.partition_tests} for splitting, {model.pc_tests} in PC")
