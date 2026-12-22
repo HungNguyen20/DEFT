@@ -3,7 +3,8 @@ Steps 3 and 4 of empirical_DEFT.py: which groups are parents of which.
     OrderScorer         block-wise F-tests of the group links, given an order of the groups (step 4)
     refine_order        order refinement by walks that reduce the number of group links (step 3, version "walk")
     precision_pvalues   screening of group links with the precision matrix (version "screening")
-Evidence for both versions: docs/extensions_report.md. empirical_DEFT.py uses refine(..., max_walk=None) and the score "edges";
+Version "walk" continues with the rounds of utils/order_insertion.py (default since 2026-12-21).
+Evidence for both versions, without the rounds: docs/extensions_report.md. empirical_DEFT.py uses refine(..., max_walk=None) and the score "edges";
 max_walk=1, "bic" and population=True are only used by the experiments in legacy/.
 
 ================ ORDER REFINEMENT

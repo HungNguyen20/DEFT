@@ -3,7 +3,7 @@ Steps 5 and 6 of empirical_DEFT.py: learn a graph on each group plus its parent 
     LocalSolver            runs a solver on a set of columns, caches the result and handles timeouts and crashes;
                            varsort and pc, configured as in proposal.py
     GaussianLocalSolver    adds r2sort
-    BaselineLocalSolver    score, icalingam, grandag, golem, configured as in proposal.py
+    BaselineLocalSolver    score, icalingam, grandag, golem, configured as in proposal.py; golem_1000, GOLEM with other settings
     merge_adj_mtx          DEFT's merge rule, copied unchanged from proposal.py
 """
 import contextlib
@@ -19,7 +19,9 @@ import numpy as np
 os.environ.setdefault("CASTLE_BACKEND", "pytorch")         # read when gcastle is imported
 
 GAUSSIAN_SOLVERS = ["varsort", "r2sort", "pc"]
-BASELINE_SOLVERS = ["score", "icalingam", "grandag", "golem"]
+BASELINE_SOLVERS = ["score", "icalingam", "grandag", "golem", "golem_1000"]
+GOLEM_SETTINGS = {"golem": {"num_iter": 500, "checkpoint_iter": 499, "learning_rate": 0.1},            # as in proposal.py
+                  "golem_1000": {"num_iter": 1000, "checkpoint_iter": 1000, "learning_rate": 0.005}}
 SOLVERS = GAUSSIAN_SOLVERS + BASELINE_SOLVERS
 
 
@@ -85,16 +87,17 @@ class BaselineLocalSolver(LocalSolver):
     def __init__(self, X, name, timeout=0):
         self.X, self.timeout, self.cache, self.device = X, timeout, {}, "cpu"
         os.environ.setdefault("TQDM_DISABLE", "1")             # no progress bar per subproblem
-        self.learn = getattr(self, name)
+        self.golem_settings = GOLEM_SETTINGS.get(name)
+        self.learn = self.golem if self.golem_settings else getattr(self, name)
         if name == "score":
             from SCORE.src.modules.algorithms.cd import SCORE
             self.algorithm = SCORE
         else:
             import castle.algorithms
-            self.algorithm = getattr(castle.algorithms, {"icalingam": "ICALiNGAM", "grandag": "GraNDAG", "golem": "GOLEM"}[name])
+            self.algorithm = getattr(castle.algorithms, {"icalingam": "ICALiNGAM", "grandag": "GraNDAG"}.get(name, "GOLEM"))
         if name == "icalingam":
             np.random.seed(0)                                  # random start; GraNDAG and GOLEM fix their own seeds
-        if name in ("grandag", "golem"):
+        if name == "grandag" or self.golem_settings:
             import torch
             self.device = "gpu" if torch.cuda.is_available() else "cpu"
 
@@ -115,8 +118,7 @@ class BaselineLocalSolver(LocalSolver):
         return self.fit(self.algorithm(input_dim=data.shape[1], iterations=1000, lr=0.01, device_type=self.device), data)
 
     def golem(self, data):
-        return self.fit(self.algorithm(num_iter=500, graph_thres=0.3, checkpoint_iter=499, device_type=self.device,
-                                       learning_rate=0.1), data)
+        return self.fit(self.algorithm(graph_thres=0.3, device_type=self.device, **self.golem_settings), data)
 
 
 # ---------------------------------------------------------------- local learning and merging

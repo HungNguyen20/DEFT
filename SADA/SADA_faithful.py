@@ -26,6 +26,10 @@ Where the paper leaves something open:
       merged graph already has a direction for the pair, and they are redundant if a directed path in either direction contains
       a separating set.
 
+--solver varsort or icalingam replaces PC by that solver of empirical_DEFT.py; --alpha_pc then has no effect. Both return directed edges
+only. Significance of an edge a -> b: the test statistic of a and b given the other parents that the solver found for b (the test of a's
+coefficient in the regression of b on its parents), larger is more significant.
+
 Run from the SADA folder:
     python SADA_faithful.py --data_path ../data/ER-gauss-1000-50-100/0/data.csv \
         --groundtruth_path ../data/ER-gauss-1000-50-100/0/groundtruth.csv --output ../runs/sada_faithful.csv
@@ -49,16 +53,18 @@ from castle.algorithms import PC
 from castle.common.independence_tests import CITest
 
 from CPA_faithful import FisherZ
+from utils.framework_solvers import SOLVER_NAMES, subset_solver
 from utils.utils import count_accuracy
 
 
 class SADA:
-    def __init__(self, X, theta=80, tries=5, alpha_cit=1e-4, alpha_pc=0.3, max_condition=2, seed=0):
+    def __init__(self, X, theta=80, tries=5, alpha_cit=1e-4, alpha_pc=0.3, max_condition=2, seed=0, learn=None):
         self.X = np.asarray(X, dtype=float)
         self.d = self.X.shape[1]
         self.tests = FisherZ(self.X, alpha_cit)
         self.theta, self.tries, self.max_condition = theta, tries, max_condition
         self.alpha_pc = alpha_pc
+        self.learn_subset = learn               # None for PC, otherwise data -> matrix with [i, j] != 0 for i -> j
         self.rng = np.random.default_rng(seed)
         self.num_tests, self.pc_tests, self.subsets, self.known = 0, 0, [], {}
         # all tests with no and with one conditioning variable: marginal[a, b] and single[c, a, b] are True if independent
@@ -139,10 +145,13 @@ class SADA:
         return best
 
     def base_algorithm(self, V):
-        """PC on V. Returns {(i, j): p} for directed edges i -> j and for undirected edges i - j, i < j; p: see the top."""
+        """PC or learn on V. Returns {(i, j): p} for directed edges i -> j and for undirected edges i - j, i < j; p: see the top."""
         self.subsets.append(len(V))
         if len(V) < 2:
             return {}, {}
+        if self.learn_subset is not None:
+            strengths = self.tests.edge_strengths(V, self.learn_subset(self.X[:, list(V)]))
+            return {(V[i], V[j]): -strength for (i, j), strength in strengths.items()}, {}     # the merge takes the smallest first
         largest = {}
 
         def test(data, x, y, Z):                # gcastle's own test, recorded
@@ -222,6 +231,7 @@ if __name__ == "__main__":
     parser.add_argument("--alpha_pc", type=float, default=0.3, help="Threshold of PC's tests.")
     parser.add_argument("--max_condition", type=int, default=2, help="Largest conditioning set in the cut and in the merge.")
     parser.add_argument("--seed", type=int, default=0, help="For the random starting pairs.")
+    parser.add_argument("--solver", type=str, default="pc", choices=list(SOLVER_NAMES), help="Algorithm for the subproblems.")
     options = parser.parse_args()
     if min(options.theta, options.tries) < 1 or options.max_condition < 0:
         raise ValueError("theta and tries must be at least 1, max_condition at least 0")
@@ -229,10 +239,11 @@ if __name__ == "__main__":
         raise ValueError("the thresholds must be between 0 and 1")
     sys.setrecursionlimit(10000)                # a cut can remove a single variable
     X = pd.read_csv(options.data_path).to_numpy(dtype=float)
+    learn = subset_solver(X, options.solver)    # loaded before the clock starts
 
     start = time.perf_counter()
     model = SADA(X, options.theta, options.tries, options.alpha_cit, options.alpha_pc, options.max_condition,
-                 options.seed)
+                 options.seed, learn)
     estimate = model.graph()
     elapsed = time.perf_counter() - start
 
@@ -242,7 +253,7 @@ if __name__ == "__main__":
         with open(options.output, "w") as f:
             f.write("data_path,routine,P,R,F1,S,shd,time,CIT\n")
     with open(options.output, "a") as f:
-        f.write(",".join(map(str, [options.data_path, "PC", *scores, elapsed, model.num_tests])) + "\n")
+        f.write(",".join(map(str, [options.data_path, SOLVER_NAMES[options.solver], *scores, elapsed, model.num_tests])) + "\n")
     print(f"{len(model.subsets)} subsets, sizes {sorted(model.subsets, reverse=True)}")
     print(f"edges: {(estimate == 1).sum()} directed, {(estimate == -1).sum()} undirected; "
           f"tests: {model.num_tests} for cutting and merging, {model.pc_tests} in PC")
