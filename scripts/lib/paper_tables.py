@@ -1,8 +1,9 @@
 """
 The tables of docs/TMLR_2027_DEFT.pdf from finished runs: mean ± sample standard deviation over the finished datasets.
 Standard library only. Run from the DEFT folder:
-    python scripts/lib/paper_tables.py ITEM [--runs FOLDER | --paper]
-ITEM     table2, table3, table4, table7, tables8_10 or prior_knowledge (the numbers of "Empowering prior-aware subroutines", Section 5)
+    python scripts/lib/paper_tables.py ITEM [--runs FOLDER] [--paper]
+ITEM     table2, table3, table4, table7, tables8_10, prior_knowledge (the numbers of "Empowering prior-aware subroutines", Section 5)
+         or scalability (scripts/scalability.sh), ablation_components (scripts/ablation_components.sh), not in the paper yet
 --runs   the RUNS folder of the scripts in scripts/ (default runs/paper); every item reads its own subfolder, table4 reads table2 and table3
 --paper  the folders of the runs behind the paper, made before scripts/ was reorganized (2026-12-22)
 Rows without any finished run show 0 datasets. Best values are not marked.
@@ -87,18 +88,22 @@ def delta_row(group, deft, alone):
 
 # ---------------------------------------------------------------- items
 
+def table2_deft(root, paper, z, s):
+    """Folder of DEFT with solver s on the Table 2 data of size z."""
+    return f"runs/empirical_DEFT/fast_search/table2/{z}/{s}" if paper else f"{root}/table2/deft/{z}/{s}"
+
+
+def table2_framework(root, paper, z, s, m):
+    """Folder of framework m with solver s on the Table 2 data of size z."""
+    if s != "pc":
+        return f"runs/frameworks/{s}/{z}/{m}" if paper else f"{root}/table2/frameworks/{s}/{z}/{m}"
+    if paper:
+        return {"hcd": f"runs/frameworks/hcd_authors/gate_0.0001/{z}", "cpa": f"runs/frameworks/cpa_faithful/{z}",
+                "capa": f"runs/frameworks/capa_faithful/{z}", "sada": f"runs/frameworks/sada_faithful_gcastle/{z}"}[m]
+    return f"{root}/table2/frameworks/pc/hcd/gate_0.0001/{z}" if m == "hcd" else f"{root}/table2/frameworks/pc/{m}/{z}"
+
+
 def table2(root, paper):
-    def deft(z, s):
-        return f"runs/empirical_DEFT/fast_search/table2/{z}/{s}" if paper else f"{root}/table2/deft/{z}/{s}"
-
-    def framework(z, s, m):
-        if s != "pc":
-            return f"runs/frameworks/{s}/{z}/{m}" if paper else f"{root}/table2/frameworks/{s}/{z}/{m}"
-        if paper:
-            return {"hcd": f"runs/frameworks/hcd_authors/gate_0.0001/{z}", "cpa": f"runs/frameworks/cpa_faithful/{z}",
-                    "capa": f"runs/frameworks/capa_faithful/{z}", "sada": f"runs/frameworks/sada_faithful_gcastle/{z}"}[m]
-        return f"{root}/table2/frameworks/pc/hcd/gate_0.0001/{z}" if m == "hcd" else f"{root}/table2/frameworks/pc/{m}/{z}"
-
     def alone(z, s):
         if paper:   # GOLEM alone is our run; the other rows of the paper are the values of the original paper (docs/DEFT.pdf)
             return f"runs/empirical_DEFT/golem_learning_rate/{z}/10000:0.001" if s == "golem" else None
@@ -109,9 +114,9 @@ def table2(root, paper):
         for s, name in SOLVERS:
             folder = alone(z, s)
             row(group, name + " alone", runs(folder) if folder else {}, "" if folder else " (value of the original paper, not run)")
-            row(group, "+DEFT", runs(deft(z, s)))
+            row(group, "+DEFT", runs(table2_deft(root, paper, z, s)))
             for m in FRAMEWORKS:
-                row(group, "+" + m.upper(), runs(framework(z, s, m)))
+                row(group, "+" + m.upper(), runs(table2_framework(root, paper, z, s, m)))
     print("PC alone: causal-learn's PC as in baseline.py; its scores here use the correct conversion of its graph (scripts/lib/pc_standalone.py).")
     print("GOLEM in HCD, CPA, CAPA and SADA: runs stopped after 2 hours count as no result (scripts/table2.sh).")
 
@@ -203,14 +208,78 @@ def prior_knowledge(root, paper):
               f"{f1[0]:.3f} → {f1[1]:.3f} | {shd[0]:.1f} → {shd[1]:.1f} |")
 
 
+def scalability(root, paper):
+    """scripts/scalability.sh: DEFT's decomposition alone on ER graphs with d variables and 2d edges, n = 5,000; then HCD's, when it has runs."""
+    print("Scalability of DEFT's decomposition: ER graphs, 2d edges, n = 5,000; time of steps 1 to 4; subproblem: a group and its parent groups")
+    print("| d | Graphs | Groups K | Group links | Rounds r | Time (s) | Grouping / order search / parent groups (s) | Size: mean | median | max |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
+    found = {}
+    for path in glob.glob(f"{root}/scalability/ER-gauss-*-*-*/[0-9]*/result.json"):
+        with open(path) as f:
+            r = json.load(f)
+        found.setdefault(r["statistics"]["d"], []).append(r)
+    for d in sorted(found):
+        s = [r["statistics"] for r in found[d]]
+        sizes = sorted(v for x in s for v in x["subproblem_sizes"])
+        steps = " / ".join(f"{statistics.mean(x['seconds'][k] for x in s):,.2f}" for k in ("marginal_and_grouping", "refinement", "group_discovery"))
+        rounds = [x["order_search"]["rounds"] for x in s if "order_search" in x]
+        print(f"| {d:,} | {len(s)} | {statistics.mean(x['groups'] for x in s):,.1f} | {statistics.mean(x['group_links'] for x in s):,.1f} | "
+              f"{statistics.mean(rounds):.1f} | {mean_sd([r['runtime_seconds'] for r in found[d]], 2)} | {steps} | "
+              f"{statistics.mean(sizes):.2f} | {statistics.median(sizes):g} | {sizes[-1]} |")
+    hcd = {}
+    for path in glob.glob(f"{root}/scalability_hcd/ER-gauss-*-*-*/[0-9]*/result.json"):
+        with open(path) as f:
+            r = json.load(f)
+        hcd.setdefault(r["statistics"]["d"], []).append(r)
+    if not hcd:
+        return
+    print("\nHCD's decomposition on the same data (authors' code, threshold 1e-4): constructor and seperate_data; subproblem: a cluster")
+    print("| d | Graphs | Clusters K | Time (s) | DEFT time (s) | Size: mean | median | max | Size 1 |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    for d in sorted(hcd):
+        s = [r["statistics"] for r in hcd[d]]
+        sizes = sorted(v for x in s for v in x["subproblem_sizes"])
+        theirs = mean_sd([r["runtime_seconds"] for r in hcd[d]], 2)
+        ours = mean_sd([r["runtime_seconds"] for r in found[d]], 2) if d in found else "–"
+        print(f"| {d:,} | {len(s)} | {statistics.mean(x['groups'] for x in s):,.1f} | {theirs} | {ours} | "
+              f"{statistics.mean(sizes):.2f} | {statistics.median(sizes):g} | {sizes[-1]} | {sizes.count(1) / len(s):,.1f} |")
+
+
+ABLATION_DATA = [("(A) d=400", "ER-gauss-1000-400-800"), ("(B) d=500", "ER-gauss-1000-500-1000")] + \
+                [(n.capitalize(), f"{n}-gauss-w0.25-1-10000") for n in NETWORKS]          # the networks only when they were run
+ABLATION_VARIANTS = [("full", "DEFT"), ("walks", "Walks only"), ("no_search", "No order search"), ("singleton", "Singleton groups")]
+
+
+def ablation_components(root, paper):
+    """scripts/ablation_components.sh: DEFT with PC, one component changed at a time."""
+    base = f"{root}/ablation_components"
+    print("Ablation of DEFT's components, PC\n" + HEADER.format("Data"))
+    data_run = [(name, data) for name, data in ABLATION_DATA if data.startswith("ER-") or os.path.isdir(f"{base}/{data}")]
+    def variants(data):                                                         # on the networks, only the variants that were run
+        return [(v, label) for v, label in ABLATION_VARIANTS if data.startswith("ER-") or os.path.isdir(f"{base}/{data}/{v}")]
+    for name, data in data_run:
+        for variant, label in variants(data):
+            row(name, label, runs(f"{base}/{data}/{variant}"))
+    print("\nDecomposition of the same runs: means over the datasets; subproblem: a group and its parent groups")
+    print("| Data | Method | Datasets | Groups K | Group links | Subproblem: mean | Subproblem: max | Order search (s) |\n|---|---|---|---|---|---|---|---|")
+    for name, data in data_run:
+        for variant, label in variants(data):
+            s = [r["statistics"] for r in statistics_of(f"{base}/{data}/{variant}").values() if "scores" in r]
+            if not s:
+                print(f"| {name} | {label} | 0 | – | – | – | – | – |")
+                continue
+            print(f"| {name} | {label} | {len(s)} | {mean_sd([x['groups'] for x in s], 1)} | {mean_sd([x['group_links'] for x in s], 1)} | "
+                  f"{mean_sd([x['subproblem_mean'] for x in s], 2)} | {mean_sd([x['subproblem_max'] for x in s], 1)} | "
+                  f"{mean_sd([x['seconds']['refinement'] for x in s], 2)} |")
+
+
 ITEMS = {"table2": table2, "table3": table3, "table4": table4, "table7": table7, "tables8_10": tables8_10,
-         "prior_knowledge": prior_knowledge}
+         "prior_knowledge": prior_knowledge, "scalability": scalability, "ablation_components": ablation_components}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("item", choices=list(ITEMS))
-    where = parser.add_mutually_exclusive_group()
-    where.add_argument("--runs", default="runs/paper", help="RUNS folder of the scripts in scripts/.")
-    where.add_argument("--paper", action="store_true", help="Folders of the runs behind the paper.")
+    parser.add_argument("--runs", default="runs/paper", help="RUNS folder of the scripts in scripts/.")
+    parser.add_argument("--paper", action="store_true", help="Folders of the runs behind the paper.")
     options = parser.parse_args()
     ITEMS[options.item](options.runs.rstrip("/"), options.paper)

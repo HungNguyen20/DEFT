@@ -11,9 +11,9 @@
 # Datasets that are already complete are checked and left untouched, so this is safe to repeat.
 # Run from the DEFT folder: bash scripts/lib/gen_table2_data.sh
 # Options: NS="1000" (NS="1000 10000" adds 10,000-sample versions of the same graphs, which are not part of Table 2) DS="400 500"
-#          TYPES="ER" SEMS="gauss"
+#          TYPES="ER" SEMS="gauss" COUNT=10 (graphs per folder; fewer gives the first ones, same seeds)
 set -euo pipefail
-NS=${NS:-1000}; DS=${DS:-"400 500"}; TYPES=${TYPES:-ER}; SEMS=${SEMS:-gauss}; graphs=10
+NS=${NS:-1000}; DS=${DS:-"400 500"}; TYPES=${TYPES:-ER}; SEMS=${SEMS:-gauss}; graphs=${COUNT:-10}
 export PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
 check() {  # folder, samples, variables, edges

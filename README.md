@@ -1,5 +1,5 @@
 # DEFT
-This repository contains code for paper "Causal Discovery via Vertical Partitioning of Data Features" -- under review
+This repository contains code for paper "Scalable Causal Discovery via Vertical Partitioning of Data Features" -- under review
 
 
 ### Instruction to create runtime

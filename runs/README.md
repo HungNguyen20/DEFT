@@ -22,6 +22,8 @@ The scripts in `scripts/` write to `runs/paper/` (another folder with `RUNS=fold
 | Section 5 | `paper/prior_knowledge/{data}/{prior,textbook}/{dataset}` |
 | Table 7 | `paper/table7/{size}/{BP,SF}-gauss-1000-{size}/pc/{method}/{graph}` |
 | Tables 8 to 10 | `paper/tables8_10/deft/{noise}/{size}/{solver}/{graph}`, `paper/tables8_10/alone/{noise}/{size}/{solver}/{graph}` |
+| Components of DEFT (not in the paper yet) | `paper/ablation_components/{data}/{full,walks,no_search,singleton}/{dataset}` (DEFT with PC: `graph.csv`, `groups.csv`, `result.json`); table in `paper/ablation_components/` |
+| Scalability in d (not in the paper yet) | `paper/scalability/ER-gauss-5000-{d}-{2d}/{graph}` (DEFT's decomposition: `groups.csv`, `result.json`) and `paper/scalability_hcd/ER-gauss-5000-{d}-{2d}/{graph}` (HCD's: `clusters.csv`, `result.json`); figure and table in `paper/scalability/` |
 
 `{size}` is `400-800` for setting (A) and `500-1000` for (B); `{noise}` is `exp`, `gumbel` or `uniformvar1`. Each table is also saved next to its runs (`table2.md`, `table3.md`, ...). Folders ending in `_smoke` or named `smoke` hold the tests on 50 variables that the scripts run first.
 

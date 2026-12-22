@@ -12,6 +12,8 @@ Run every script from the `DEFT` folder, detached, for example `nohup bash scrip
 | Section 5, PC with prior knowledge | `scripts/prior_knowledge.sh` | DEFT + PC with and without prior knowledge | `runs/paper/prior_knowledge/` |
 | Table 7, BP and SF graphs, PC | `scripts/table7.sh` | DEFT, HCD, CPA, CAPA, SADA | `runs/paper/table7/` |
 | Tables 8 to 10, non-Gaussian noise | `scripts/tables8_10.sh` | DEFT and each solver alone | `runs/paper/tables8_10/` |
+| Ablation, components of DEFT (not in the paper yet) | `scripts/ablation_components.sh` | DEFT with PC: full, walks only, no order search, singleton groups; Table 2 data (ER (A), (B)) | `runs/paper/ablation_components/` |
+| Ablation, scalability in d (not in the paper yet) | `scripts/scalability.sh` | DEFT's and HCD's decompositions alone, d = 100 to 2000: time and subproblem sizes | `runs/paper/scalability/`, `runs/paper/scalability_hcd/` |
 
 Order: `data.sh` first. Then `table2.sh`, `table3.sh`, `prior_knowledge.sh`, `table7.sh` and `tables8_10.sh` in any order. `table4.sh` and `figure4.sh` come after Tables 2 and 3. `RUNS=folder` moves all results (default `runs/paper`).
 

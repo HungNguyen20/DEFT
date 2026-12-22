@@ -1,6 +1,5 @@
 """
-STATUS: FINAL EMPIRICAL DEFT (2026-12-19), for finite samples of linear Gaussian data.
-For the oracle regime use the original implementation, proposal.py.
+STATUS: FINAL EMPIRICAL DEFT (2026-12-19)
 
 PIPELINE
     1  marginal Fisher-z tests for all pairs, vectorized; alpha_marginal
@@ -14,16 +13,6 @@ PIPELINE
     5  DEFT's local discovery on each group plus its parent groups; solver
     6  DEFT's aggregation (merge_adj_mtx): links between groups are directed parent group -> group
 
-Strict signature containment is not used anywhere.
-Code: steps 1-2 in utils/grouping.py, 3-4 in utils/group_discovery.py and utils/order_insertion.py, 5-6 in utils/local_discovery.py
-(utils/prior_pc.py with --solver pc).
-
-TWO VERSIONS (--version), each available with both groupings
-    walk        2 refinement passes, then the rounds, no screening (default)
-    screening   no refinement and no rounds; links must also pass a precision-matrix screen at 0.05 (fast, less accurate)
---refine_passes, --insertion_rounds and --alpha_screen override the preset.
-The rounds are the default since 2026-12-21. --insertion_rounds 0 gives the walk version as it was before, which the validation reports
-and all earlier results used.
 
 LOCAL SOLVERS (--solver, upper or lower case)
     varsort, r2sort                     covered by the validation reports
@@ -36,6 +25,7 @@ score run at a time per folder, because SCORE writes ./results.csv. grandag, gol
 CUDA_VISIBLE_DEVICES="" to force the CPU. A subproblem on which the solver crashes counts as empty: check that
 statistics.solver_failures is 0.
 
+
 PC (--solver pc; formerly empirical_DEFT_PC.py, 2026-12-20)
 Step 5 solves the subproblems in the order of the groups. A subproblem is a group and its parent groups, which come earlier in the order,
 so all pairs of parent variables are already settled. PC takes them as prior knowledge and only tests pairs with a variable of the group.
@@ -44,6 +34,7 @@ so all pairs of parent variables are already settled. PC takes them as prior kno
     --pc gcastle    gcastle's PC solving every subproblem from scratch, with faster tests: the graphs of --solver pc before 2026-12-22
 --alpha_pc sets PC's significance level (0.3). Every test is computed from the correlation matrix. An exception in PC stops the program,
 --solver_timeout is not used, and statistics counts PC's tests and the settled pairs instead of solver failures.
+
 
 ORDER SEARCH (utils/order_insertion.py), the default since 2026-12-21
     --insertion_rounds N   after the walks, up to N rounds in which a group may move to any position (default 1000; they normally end by
@@ -59,9 +50,6 @@ runtime_seconds in result.json (also printed) is wall-clock time from the start 
 that proposal.py and baseline.py measure. Excluded: reading the data, standardizing, input checks, loading the solver library,
 scoring, writing files. statistics.seconds splits it by step.
 
-Validated, without the rounds, in docs/final_validation_report.md (walk, both groupings) and docs/extensions_report.md (screening, signature
-groups). Screening with singleton groups has not been evaluated. legacy/scripts/verify_empirical_DEFT.sh checks this file
-against those results. Needs more samples than variables.
 
 Run from the DEFT folder:
     python empirical_DEFT.py --data_path data/ER-gauss-10000-500-1000/0/data.csv \
